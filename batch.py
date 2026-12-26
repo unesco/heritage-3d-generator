@@ -97,7 +97,9 @@ def resolve_sites(args) -> list:
             sys.exit(f"Invalid --shard '{args.shard}' — expected K/N with 0 <= K < N")
         sites = [s for idx, s in enumerate(sites) if idx % n == k]
         console.print(f"[cyan]🔀 Shard {k}/{n}: {len(sites)} sites[/cyan]")
-    if args.limit:
+    if args.limit is not None:
+        if args.limit < 0:
+            sys.exit("--limit must be non-negative")
         sites = sites[: args.limit]
     return sites
 
@@ -108,7 +110,7 @@ def main():
     parser.add_argument("--pilot", action="store_true", help="Run the 10-site pilot")
     parser.add_argument("--sites", nargs="+", help="Site keys (whc:80 mab:USYe1976 ...)")
     parser.add_argument("--all", action="store_true", help="Full catalog")
-    parser.add_argument("--limit", type=int, help="Max number of sites")
+    parser.add_argument("--limit", type=int, help="Max number of sites (0 selects none)")
     parser.add_argument("--shard", metavar="K/N",
                         help="Process only shard K of N (0-based): sites whose "
                              "index %% N == K. For parallel HF Jobs.")
