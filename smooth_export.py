@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
+import shapely
 import trimesh
 from shapely.geometry import Polygon
 
@@ -73,6 +74,38 @@ def _terrain_mesh(dem: np.ndarray, land_cover: np.ndarray, meshsize: float,
                            vertex_colors=vcolors, process=False)
 
 
+def _extrude_with_courtyards(poly, projector, height):
+    """Keep all rings in metres: cell rounding can close a narrow courtyard."""
+
+    def project_ring(ring):
+        lon, lat = ring.coords.xy
+        north, east = projector.lon_lat_to_uv_m(
+            np.asarray(lon), np.asarray(lat)
+        )
+        return np.column_stack((east, north))
+
+    footprint = Polygon(
+        project_ring(poly.exterior),
+        [project_ring(hole) for hole in poly.interiors],
+    )
+    triangulate = getattr(shapely, "constrained_delaunay_triangles", None)
+    if triangulate is None or shapely.geos_version < (3, 10, 0):
+        return trimesh.creation.extrude_polygon(footprint, height=height)
+
+    # Earcut can bridge aligned holes with overlapping edges. Extrusion
+    # turns those edges into extra internal walls. Constrain every ring.
+    triangles = triangulate(footprint)
+    # Each closed triangle repeats its first point. Share the other three
+    # by index so only true boundary edges generate vertical faces.
+    rings = shapely.get_coordinates(triangles).reshape(-1, 4, 2)
+    vertices, indices = np.unique(
+        rings[:, :3].reshape(-1, 2), axis=0, return_inverse=True
+    )
+    return trimesh.creation.extrude_triangulation(
+        vertices, indices.reshape(-1, 3), height=height
+    )
+
+
 def _building_meshes(voxcity, palette: dict,
                      default_height: float = DEFAULT_BUILDING_HEIGHT_M) -> list:
     """LOD1 prisms from the original vector building footprints."""
@@ -115,8 +148,11 @@ def _building_meshes(voxcity, palette: dict,
             if not np.isfinite(base):
                 base = 0.0
             try:
-                prism = trimesh.creation.extrude_polygon(
-                    Polygon(zip(east, north)), height=h)
+                if poly.interiors:
+                    prism = _extrude_with_courtyards(poly, projector, h)
+                else:
+                    prism = trimesh.creation.extrude_polygon(
+                        Polygon(zip(east, north)), height=h)
             except Exception:
                 continue  # degenerate footprint
             prism.apply_translation([0, 0, base])
